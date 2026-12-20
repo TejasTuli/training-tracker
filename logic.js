@@ -55,7 +55,7 @@ export function newExercise(name, equipment = 'machine', measure = 'reps') {
 }
 
 export function defaultState() {
-  const s = { version: VERSION, exercises: {}, days: [], nextDayId: null, sessions: [], active: null, classTypes: ['Yoga', 'Boxing'], lastBackup: null, imported: {} };
+  const s = { version: VERSION, exercises: {}, days: [], nextDayId: null, sessions: [], active: null, ramp: null, classTypes: ['Yoga', 'Boxing'], lastBackup: null, imported: {} };
   for (const [name, eq, measure] of DEFAULT_EXERCISES) {
     const x = newExercise(name, eq, measure || 'reps');
     s.exercises[x.id] = x;
@@ -78,7 +78,7 @@ const working = (sess, exId) => sess.sets.filter((x) => x.exId === exId && x.typ
 // Lift sessions (finished) that include working sets of exId, newest first.
 export function history(s, exId) {
   return s.sessions
-    .filter((x) => x.type === 'lift' && working(x, exId).length)
+    .filter((x) => x.type === 'lift' && !x.ramp && working(x, exId).length)
     .sort((a, b) => b.startedAt - a.startedAt);
 }
 
@@ -135,10 +135,30 @@ export function lastTimeText(s, exId) {
   return working(h, exId).map((x) => (x.w ? `${x.w}×${x.r}${unit}` : `${x.r}${unit}`)).join(', ');
 }
 
+// ---------- comeback ramp (after a break) ----------
+// Counts gym sessions, not dates, so a trip in the middle doesn't skip a phase.
+export const DEFAULT_RAMP = [{ n: 3, pct: 60, sets: 2 }, { n: 3, pct: 75, sets: 3 }, { n: 3, pct: 90, sets: 3 }];
+export function rampPhase(s) {
+  if (!s.ramp) return null;
+  const done = s.sessions.filter((x) => x.type === 'lift' && x.ramp && x.startedAt >= s.ramp.startedAt).length;
+  let k = 0;
+  for (const [i, ph] of s.ramp.phases.entries()) { k += ph.n; if (done < k) return { ...ph, index: i, session: done + 1, total: s.ramp.phases.reduce((a, b) => a + b.n, 0) }; }
+  return null;
+}
+export function startRamp(s, phases = DEFAULT_RAMP) { s.ramp = { startedAt: Date.now(), phases }; }
+function scale(ex, w, pct) {
+  if (w == null) return null;
+  const step = ex.step || 0;
+  const raw = ex.equipment === 'assisted' ? w * 100 / pct : w * pct / 100;
+  return step ? Math.max(0, Math.round(raw / step) * step) : Math.round(raw * 10) / 10;
+}
+
 // Build the blocks for a new active lift session from a plan day.
 export function makeBlock(s, exId, dayId, sets, min, max) {
-  const t = target(s, exId, dayId, min, max);
+  let t = target(s, exId, dayId, min, max);
   const ex = s.exercises[exId];
+  const ph = rampPhase(s);
+  if (ph) { t = { ...t, w: scale(ex, t.w, ph.pct), base: t.w, reason: t.w == null ? t.reason : 'ramp', pct: ph.pct }; sets = Math.min(sets, ph.sets); }
   const r = ex.measure === 'seconds' || ex.equipment === 'bodyweight' ? (t.beat ? Math.max(t.beat, min) : max) : max;
   return {
     exId, min, max, target: t,
@@ -148,8 +168,9 @@ export function makeBlock(s, exId, dayId, sets, min, max) {
 
 export function startSession(s, dayId) {
   const day = s.days.find((d) => d.id === dayId);
+  const ph = rampPhase(s);
   return {
-    id: uid('s'), type: 'lift', dayId: day.id, dayName: day.name, startedAt: Date.now(), endedAt: null, notes: '', source: 'app',
+    id: uid('s'), type: 'lift', dayId: day.id, dayName: day.name, startedAt: Date.now(), endedAt: null, notes: '', source: 'app', ramp: ph ? ph.pct : null,
     blocks: day.slots.filter((sl) => s.exercises[sl.exId]).map((sl) => makeBlock(s, sl.exId, day.id, sl.sets, sl.min, sl.max)),
   };
 }
@@ -166,9 +187,10 @@ export function finishSession(s, act) {
       sets.push({ exId: b.exId, order: order + 1, setNo: x.type === 'working' ? wn : n, type: x.type, tw: x.tw ?? null, tmin: b.min, tmax: b.max, w: x.w ?? null, r: x.r ?? null, at: x.at, skipped: !!x.skipped && !x.done });
     }
   });
-  const sess = { id: act.id, type: 'lift', dayId: act.dayId, dayName: act.dayName, startedAt: act.startedAt, endedAt: Date.now(), notes: act.notes || '', source: 'app', sets };
+  const sess = { id: act.id, type: 'lift', dayId: act.dayId, dayName: act.dayName, startedAt: act.startedAt, endedAt: Date.now(), notes: act.notes || '', source: 'app', ramp: act.ramp || null, sets };
   s.sessions.push(sess);
   s.active = null;
+  if (s.ramp && !rampPhase(s)) s.ramp = null; // ramp finished: normal progression from here
   const i = s.days.findIndex((d) => d.id === act.dayId);
   if (i >= 0) s.nextDayId = s.days[(i + 1) % s.days.length].id;
   return sess;
@@ -187,7 +209,7 @@ export function toCSV(s, from = null, to = null) {
   const rows = [CSV_COLUMNS];
   const sessions = [...s.sessions].sort((a, b) => a.startedAt - b.startedAt).filter((x) => (!from || ymd(x.startedAt) >= from) && (!to || ymd(x.startedAt) <= to));
   for (const x of sessions) {
-    const base = { date: ymd(x.startedAt), session_id: x.id, activity: x.type, notes: x.notes, source: x.source || 'app' };
+    const base = { date: ymd(x.startedAt), session_id: x.id, activity: x.type, notes: [x.ramp ? `comeback ${x.ramp}%` : '', x.notes].filter(Boolean).join('; '), source: x.source || 'app' };
     if (x.type === 'lift') {
       for (const st of x.sets) {
         if (st.skipped) continue;
@@ -196,7 +218,7 @@ export function toCSV(s, from = null, to = null) {
         const secs = ex?.measure === 'seconds';
         const hit = isW && st.tmin != null && st.r != null ? (st.r >= st.tmin ? 'yes' : 'no') : '';
         const e1 = isW && !secs && st.w > 0 && st.r > 0 ? r2(st.w * (1 + st.r / 30)) : '';
-        rows.push(CSV_COLUMNS.map((c) => ({ ...base, plan_day: x.dayName || '', exercise: ex?.name || '?', exercise_order: st.order, set_number: st.setNo, set_type: isW ? 'working' : 'warmup', target_weight_kg: isW ? st.tw : '', target_reps: isW && st.tmin != null ? `${st.tmin}-${st.tmax}` : '', weight_kg: st.w, reps: st.r, hit_target: hit, est_1rm_kg: e1, set_time: hms(st.at), notes: '' }[c])));
+        rows.push(CSV_COLUMNS.map((c) => ({ ...base, plan_day: x.dayName || '', exercise: ex?.name || '?', exercise_order: st.order, set_number: st.setNo, set_type: isW ? 'working' : 'warmup', target_weight_kg: isW ? st.tw : '', target_reps: isW && st.tmin != null ? `${st.tmin}-${st.tmax}` : '', weight_kg: st.w, reps: st.r, hit_target: hit, est_1rm_kg: e1, set_time: hms(st.at) }[c])));
       }
     } else if (x.type === 'run') {
       const min = x.run.sec / 60;

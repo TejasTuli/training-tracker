@@ -54,3 +54,23 @@ if (f) {
   console.log(dl.sets.slice(0,3));
 }
 console.log('all tests passed');
+// comeback ramp
+{
+  const s2 = L.defaultState();
+  const b = L.findExercise(s2, 'Bench Press (Barbell)').id;
+  s2.sessions.push({ id: 'h', type: 'lift', dayId: null, startedAt: 1, sets: [[50,8],[50,8],[50,7]].map(([w,r]) => ({ exId: b, type: 'working', w, r })) });
+  L.startRamp(s2);
+  for (let i = 0; i < 9; i++) {
+    const a = L.startSession(s2, s2.days[0].id);
+    const blk = a.blocks[0];
+    if (i === 0) { assert.equal(blk.target.w, 30); assert.equal(blk.sets.length, 2); }
+    if (i === 3) assert.equal(blk.target.w, 37.5);
+    if (i === 6) assert.equal(blk.target.w, 45);
+    blk.sets.forEach((x) => { x.done = true; });
+    a.startedAt = Date.now() + i; L.finishSession(s2, a);
+  }
+  assert.equal(s2.ramp, null);
+  const after = L.startSession(s2, s2.days[0].id);
+  assert.equal(after.blocks[0].target.w, 50); // back to pre-break baseline
+  console.log('ramp ok');
+}

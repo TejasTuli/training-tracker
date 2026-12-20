@@ -67,6 +67,7 @@ const reasonBadge = (t, ex) => {
   if (t.reason === 'miss') return '<span class="badge">same weight: hit the range</span>';
   if (t.reason === 'beat') return `<span class="badge">beat ${t.beat}${ex.measure === 'seconds' ? 's' : ' reps'}</span>`;
   if (t.reason === 'baseline') return '<span class="badge">from your Hevy history</span>';
+  if (t.reason === 'ramp') return `<span class="badge">comeback: ${t.pct}% of ${t.base} kg</span>`;
   return '<span class="badge">same weight: more reps</span>';
 };
 const targetText = (t, sl, ex) => {
@@ -74,6 +75,11 @@ const targetText = (t, sl, ex) => {
   const w = t.w != null && ex.equipment !== 'bodyweight' ? `${t.w} kg × ` : '';
   return `${w}${sl.min}–${sl.max}${unit}`;
 };
+
+function rampLine() {
+  const ph = L.rampPhase(S);
+  return ph ? `<div class="badge up">Comeback · session ${ph.session} of ${ph.total} · ${ph.pct}% weights, ${ph.sets} sets</div>` : '';
+}
 
 function backupNudge() {
   if (!S.sessions.length) return '';
@@ -89,10 +95,11 @@ function viewToday() {
   return `${backupNudge()}
   ${day ? `<section class="card">
     <div class="eyebrow">Next up · day ${i + 1} of ${S.days.length}</div>
+    ${rampLine()}
     <h1>${esc(day.name)}</h1>
     <ul class="preview">${day.slots.filter((sl) => S.exercises[sl.exId]).map((sl) => {
-      const ex = S.exercises[sl.exId]; const t = L.target(S, sl.exId, day.id, sl.min, sl.max);
-      return `<li><span>${esc(ex.name)}</span><span class="muted">${sl.sets} × ${targetText(t, sl, ex)}</span></li>`;
+      const ex = S.exercises[sl.exId]; const b = L.makeBlock(S, sl.exId, day.id, sl.sets, sl.min, sl.max);
+      return `<li><span>${esc(ex.name)}</span><span class="muted">${b.sets.length} × ${targetText(b.target, sl, ex)}</span></li>`;
     }).join('')}</ul>
     <button class="primary big" data-act="start" data-day="${day.id}">Start ${esc(day.name)}</button>
     <div class="chips">${S.days.filter((d) => d.id !== day.id).map((d) => `<button class="chip" data-act="start" data-day="${d.id}">${esc(d.name)} instead</button>`).join('')}</div>
@@ -169,7 +176,12 @@ function viewHistory() {
 
 function viewPlan() {
   const exs = Object.values(S.exercises).filter((x) => ui.showArchived || !x.archived).sort((a, b) => a.name.localeCompare(b.name));
-  return `<h2>Rotation</h2>
+  const ph = L.rampPhase(S);
+  return `<h2>Ease back in</h2>
+  <section class="card small">${ph
+    ? `<p><b>Comeback ramp on:</b> session ${ph.session} of ${ph.total}. Now ${ph.pct}% of your pre-break weights, ${ph.sets} sets each. Then ${S.ramp.phases.slice(ph.index + 1).map((p) => p.pct + '%').join(', ') || 'normal'}, then back to normal progression from your old numbers.</p><button class="danger wide" data-act="rampoff">End ramp now</button>`
+    : `<p class="muted">After a break or illness: 3 sessions at 60% (2 sets), 3 at 75%, 3 at 90%, then normal progression from your pre-break numbers. It counts gym sessions, not days, so trips don't skip a step.</p><button class="secondary wide" data-act="rampon">Start a comeback ramp</button>`}</section>
+  <h2>Rotation</h2>
   <p class="muted small">The app runs these days in order. Finishing a workout moves to the next one.</p>
   ${S.days.map((d, i) => `<section class="card day">
     <div class="exhead"><div><h3>${i + 1}. ${esc(d.name)} ${d.id === S.nextDayId ? '<span class="badge up">next</span>' : ''}</h3><div class="muted small">${d.slots.map((s) => exName(s.exId)).join(' · ')}</div></div>
@@ -421,6 +433,8 @@ const actions = {
     if (el.dataset.then === 'pick') return picked(x.id);
     closeSheet(); render();
   },
+  rampon: () => { L.startRamp(S); save(); render(); toast('Comeback ramp started'); },
+  rampoff: () => { if (!confirm('End the comeback ramp and go back to full weights?')) return; S.ramp = null; save(); render(); },
   togglearch: () => { ui.showArchived = !ui.showArchived; render(); },
   csv: () => {
     const from = $('#from').value || null, to = $('#to').value || null;
