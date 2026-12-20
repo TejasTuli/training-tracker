@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as L from '../logic.js';
+
+// progression
+let s = L.defaultState();
+const bench = L.findExercise(s, 'Bench Press (Barbell)').id;
+const push = s.days[0];
+const mk = (t, sets) => s.sessions.push({ id: 'x'+t, type: 'lift', dayId: push.id, startedAt: t, sets: sets.map(([w, r], i) => ({ exId: bench, type: 'working', w, r, tmin: 6, tmax: 10, setNo: i+1 })) });
+assert.equal(L.target(s, bench, push.id, 6, 10).reason, 'new');
+mk(1, [[50, 10], [50, 10], [50, 10]]);
+assert.deepEqual(L.target(s, bench, push.id, 6, 10).w, 52.5);
+mk(2, [[52.5, 8], [52.5, 7], [52.5, 6]]);
+assert.equal(L.target(s, bench, push.id, 6, 10).w, 52.5);
+mk(3, [[52.5, 6], [52.5, 5], [52.5, 5]]);
+assert.equal(L.target(s, bench, push.id, 6, 10).reason, 'miss');
+mk(4, [[52.5, 6], [52.5, 5], [52.5, 4]]);
+const d = L.target(s, bench, push.id, 6, 10); assert.equal(d.reason, 'down'); assert.equal(d.w, 47.5);
+// assisted goes down
+const pu = L.findExercise(s, 'Pull Up (Assisted)').id;
+s.sessions.push({ id: 'p', type: 'lift', dayId: null, startedAt: 9, sets: [[30,10],[30,10],[30,10]].map(([w,r]) => ({ exId: pu, type: 'working', w, r })) });
+assert.equal(L.target(s, pu, s.days[3].id, 6, 10).w, 25);
+// session flow + rotation
+s = L.defaultState();
+s.active = L.startSession(s, s.days[0].id);
+s.active.blocks[0].sets.forEach((x) => { x.done = true; x.at = Date.now(); });
+s.active.blocks[0].sets.unshift({ type: 'warmup', w: 20, r: 10, done: true, at: Date.now() });
+L.finishSession(s, s.active);
+assert.equal(s.nextDayId, s.days[1].id);
+assert.equal(s.sessions[0].sets.length, 4);
+s.sessions.push({ id: 'r', type: 'run', startedAt: Date.now(), run: { km: 3, sec: 1050 } });
+s.sessions.push({ id: 'c', type: 'class', startedAt: Date.now(), cls: { kind: 'Boxing', min: 60, effort: 8 } });
+const csv = L.toCSV(s);
+const rows = L.parseCSV(csv);
+assert.equal(rows.length, 6);
+assert.equal(rows[0].set_type, 'warmup'); assert.equal(rows[0].hit_target, '');
+assert.equal(rows[4].pace_min_per_km, '5.83');
+assert.equal(rows[5].class_type, 'Boxing');
+// backup round trip
+assert.equal(L.restoreJSON(L.backupJSON(s)).sessions.length, 3);
+// Hevy import of the real export (local file, never shipped)
+const f = process.argv[2];
+if (f) {
+  const h = L.defaultState();
+  const res = L.importHevy(h, L.parseCSV(fs.readFileSync(f, 'utf8')));
+  console.log('import', res);
+  const again = L.importHevy(h, L.parseCSV(fs.readFileSync(f, 'utf8')));
+  assert.equal(again.sessions, 0);
+  for (const day of h.days) for (const sl of day.slots) {
+    const t = L.target(h, sl.exId, day.id, sl.min, sl.max);
+    console.log(day.name.padEnd(6), h.exercises[sl.exId].name.padEnd(34), String(t.w ?? '-').padEnd(6), t.reason, '| last:', L.lastTimeText(h, sl.exId));
+  }
+  const dl = h.sessions.find(x => x.startedAt === L.parseHevyDate('6 Dec 2026, 18:21'));
+  console.log(dl.sets.slice(0,3));
+}
+console.log('all tests passed');
