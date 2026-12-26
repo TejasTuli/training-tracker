@@ -55,6 +55,7 @@ function render() {
   const v = $('#view');
   if (ui.tab === 'today') v.innerHTML = S.active ? viewActive() : viewToday();
   if (ui.tab === 'history') v.innerHTML = viewHistory();
+  if (ui.tab === 'progress') v.innerHTML = viewProgress();
   if (ui.tab === 'plan') v.innerHTML = viewPlan();
   if (ui.tab === 'data') v.innerHTML = viewData();
   renderRest();
@@ -172,6 +173,91 @@ function viewHistory() {
   if (!all.length) return '<section class="card"><p>No workouts yet.</p></section>';
   return `<h2>History</h2>${all.slice(0, ui.histLimit).map(histItem).join('')}
   ${all.length > ui.histLimit ? `<button class="secondary wide" data-act="more">Show more (${all.length - ui.histLimit} left)</button>` : ''}`;
+}
+
+// ---------- progress (analytics) ----------
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const shortDate = (t) => { const d = new Date(t); return `${d.getDate()} ${MON[d.getMonth()]}`; };
+
+function lineChart(pts, { yKey, fmt = (v) => v, invert = false, h = 170 }) {
+  if (pts.length < 2) return '<p class="muted small">Log this exercise twice to see a trend.</p>';
+  const W = 340, H = h, pl = 34, pr = 10, pt = 12, pb = 22;
+  const t0 = pts[0].t, t1 = pts[pts.length - 1].t || t0 + 1;
+  const ys = pts.map((p) => p[yKey]);
+  let lo = Math.min(...ys), hi = Math.max(...ys); const pad = (hi - lo) * 0.15 || 1; lo -= pad; hi += pad;
+  const X = (t) => pl + ((t - t0) / (t1 - t0 || 1)) * (W - pl - pr);
+  const Y = (v) => { const f = (v - lo) / (hi - lo); return pt + (invert ? f : 1 - f) * (H - pt - pb); };
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${X(p.t).toFixed(1)},${Y(p[yKey]).toFixed(1)}`).join('');
+  const ticks = [lo + pad, (lo + hi) / 2, hi - pad];
+  const best = invert ? Math.min(...ys) : Math.max(...ys);
+  const bi = ys.lastIndexOf(best);
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">
+    ${ticks.map((v) => `<line x1="${pl}" x2="${W - pr}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${pl - 4}" y="${Y(v) + 4}" class="ax" text-anchor="end">${fmt(Math.round(v * 10) / 10)}</text>`).join('')}
+    <text x="${pl}" y="${H - 5}" class="ax">${shortDate(t0)}</text><text x="${W - pr}" y="${H - 5}" class="ax" text-anchor="end">${shortDate(t1)}</text>
+    <path d="${path}" class="line"/>
+    ${pts.map((p) => `<circle cx="${X(p.t)}" cy="${Y(p[yKey])}" r="${p.ramp ? 2.5 : 3}" class="${p.ramp ? 'dot ramp' : 'dot'}"/>`).join('')}
+    <circle cx="${X(pts[bi].t)}" cy="${Y(best)}" r="5.5" class="best"/>
+  </svg>`;
+}
+
+function barChart(weeks) {
+  const W = 340, H = 130, pl = 22, pb = 20, pt = 8;
+  const max = Math.max(3, ...weeks.map((w) => w.lift + w.class + w.run));
+  const bw = (W - pl) / weeks.length;
+  const Y = (v) => pt + (1 - v / max) * (H - pt - pb);
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart" role="img">
+    ${[0, Math.round(max / 2), max].map((v) => `<line x1="${pl}" x2="${W}" y1="${Y(v)}" y2="${Y(v)}" class="grid"/><text x="${pl - 4}" y="${Y(v) + 4}" class="ax" text-anchor="end">${v}</text>`).join('')}
+    ${weeks.map((w, i) => { const x = pl + i * bw + bw * 0.18, bwi = bw * 0.64; let y0 = 0;
+      return ['lift', 'class', 'run'].map((k) => { if (!w[k]) return ''; const r = `<rect x="${x}" y="${Y(y0 + w[k])}" width="${bwi}" height="${Y(y0) - Y(y0 + w[k])}" class="bar ${k}" rx="2"/>`; y0 += w[k]; return r; }).join(''); }).join('')}
+    <text x="${pl}" y="${H - 5}" class="ax">${shortDate(weeks[0].week)}</text><text x="${W}" y="${H - 5}" class="ax" text-anchor="end">this week</text>
+  </svg>
+  <div class="legend small"><span><i class="bar lift"></i>Lifting</span><span><i class="bar class"></i>Classes</span><span><i class="bar run"></i>Runs</span></div>`;
+}
+
+function viewProgress() {
+  const lifts = S.sessions.filter((x) => x.type === 'lift');
+  if (!lifts.length) return '<section class="card"><p>Log a workout or import your Hevy history to see progress.</p></section>';
+  const ids = L.chartableExercises(S);
+  if (!ui.chartEx || !ids.includes(ui.chartEx)) ui.chartEx = ids[0];
+  const span = ui.span ?? 180;
+  const c = L.consistency(S);
+  const weeks = L.weeklyCounts(S, 12);
+  const ms = L.muscleSets(S, 7);
+  const msMax = Math.max(10, ...Object.values(ms));
+  const keyIds = [...new Set(S.days.flatMap((d) => d.slots.slice(0, 2).map((sl) => sl.exId)))].filter((id) => ids.includes(id));
+  const series = ui.chartEx ? L.exerciseSeries(S, ui.chartEx).filter((p) => span === 0 || p.t >= Date.now() - span * 864e5) : [];
+  const sum = ui.chartEx ? L.liftSummary(S, ui.chartEx) : null;
+  const runs = L.recentRuns(S);
+  const ph = L.rampPhase(S);
+  return `<h2>Consistency</h2>
+  <section class="card">
+    <div class="stats"><div><b>${c.daysSinceLift ?? '–'}</b><span>days since lifting</span></div><div><b>${c.perWeek4}</b><span>gym sessions / week (last 4 wks)</span></div><div><b>${weeks[weeks.length - 1].lift}</b><span>lifts this week</span></div></div>
+    ${barChart(weeks)}
+    ${ph ? `<p class="small muted">Comeback ramp on: weights are ${ph.pct}% on purpose, so ramp sessions are greyed in the charts and left out of PRs and stall checks.</p>` : ''}
+  </section>
+  <h2>Main lifts</h2>
+  <section class="card">
+    <table class="lifts"><tr><th>Lift</th><th>Last top set</th><th>4 wk</th><th></th></tr>
+    ${keyIds.map((id) => { const s = L.liftSummary(S, id); if (!s) return '';
+      const ch = s.change == null ? '–' : `${s.change > 0 ? '+' : ''}${s.change}`;
+      const status = s.isBest && s.sessions > 1 ? '<span class="badge up">best ever</span>' : s.stalled ? '<span class="badge down">flat</span>' : s.change > 0 ? '<span class="badge up">up</span>' : '';
+      return `<tr data-act="chart" data-id="${id}"><td>${exName(id).replace(/ \(.*\)/, '')}</td><td>${s.last.w}×${s.last.r}</td><td class="${s.change > 0 ? 'up' : s.change < 0 ? 'down' : ''}">${ch}</td><td>${status}</td></tr>`; }).join('')}
+    </table>
+    <p class="small muted">4 wk = change in estimated 1-rep max vs about 4 weeks earlier (kg). Flat = no gain over those 4 weeks. Tap a lift to chart it.</p>
+  </section>
+  <h2>Strength trend</h2>
+  <section class="card">
+    <select id="chartex">${ids.map((id) => `<option value="${id}" ${id === ui.chartEx ? 'selected' : ''}>${exName(id)}</option>`).join('')}</select>
+    <div class="chips">${[[90, '3 mo'], [180, '6 mo'], [365, '1 yr'], [0, 'All']].map(([d, l]) => `<button class="chip ${d === span ? 'on' : ''}" data-act="span" data-d="${d}">${l}</button>`).join('')}</div>
+    ${lineChart(series, { yKey: 'e1', fmt: (v) => v })}
+    ${sum ? `<p class="small">Estimated 1RM now <b>${sum.last.e1} kg</b> (${sum.last.w}×${sum.last.r}). Best <b>${sum.best.e1} kg</b> on ${fmtDate(sum.best.t)} (${sum.best.w}×${sum.best.r}).</p>` : ''}
+  </section>
+  <h2>Sets per muscle · last 7 days</h2>
+  <section class="card">
+    ${L.MUSCLE_GROUPS.map((g) => `<div class="mrow"><span>${g}</span><span class="mbar"><i style="width:${(ms[g] / msMax) * 100}%" class="${ms[g] < 6 ? 'low' : ''}"></i></span><b>${ms[g]}</b></div>`).join('')}
+    <p class="small muted">Working sets only. Around 10 or more hard sets a week per muscle is a common target for growth; under 6 is flagged.</p>
+  </section>
+  ${runs.length >= 2 ? `<h2>Run pace</h2><section class="card">${lineChart(runs, { yKey: 'pace', fmt: (v) => fmtDur(v * 60), invert: true, h: 140 })}<p class="small muted">Minutes per km, lower is faster. Last: ${runs[runs.length - 1].km} km at ${fmtDur(runs[runs.length - 1].pace * 60)}/km.</p></section>` : ''}`;
 }
 
 function viewPlan() {
@@ -435,6 +521,8 @@ const actions = {
   },
   rampon: () => { L.startRamp(S); save(); render(); toast('Comeback ramp started'); },
   rampoff: () => { if (!confirm('End the comeback ramp and go back to full weights?')) return; S.ramp = null; save(); render(); },
+  chart: (el) => { ui.chartEx = el.dataset.id; render(); document.querySelector('#chartex')?.scrollIntoView({ block: 'center' }); },
+  span: (el) => { ui.span = +el.dataset.d; render(); },
   togglearch: () => { ui.showArchived = !ui.showArchived; render(); },
   csv: () => {
     const from = $('#from').value || null, to = $('#to').value || null;
@@ -478,7 +566,8 @@ document.addEventListener('change', async (e) => {
     s[el.dataset.slot] = Math.max(el.dataset.slot === 'sets' ? 1 : 0, num(el.value) || 0);
     if (s.max < s.min) s.max = s.min;
     save();
-  } else if (el.id === 'ck') { $('#cknew').hidden = el.value !== '__new'; }
+  } else if (el.id === 'chartex') { ui.chartEx = el.value; render(); }
+  else if (el.id === 'ck') { $('#cknew').hidden = el.value !== '__new'; }
   else if (el.dataset.act === 'restore' && el.files[0]) {
     try {
       const st = L.restoreJSON(await readFile(el.files[0]));

@@ -74,3 +74,23 @@ console.log('all tests passed');
   assert.equal(after.blocks[0].target.w, 50); // back to pre-break baseline
   console.log('ramp ok');
 }
+// analytics
+{
+  assert.equal(L.muscleOf('Leg Extension (Machine)'), 'Legs');
+  assert.equal(L.muscleOf('Triceps Extension (Dumbbell)'), 'Arms');
+  assert.equal(L.muscleOf('Bench Press (Barbell)'), 'Chest');
+  assert.equal(L.muscleOf('Face Pull'), 'Shoulders');
+  assert.equal(L.muscleOf('Lat Pulldown (Cable)'), 'Back');
+  assert.equal(L.muscleOf('Hip Adduction (Machine)'), 'Legs');
+  const f = process.argv[2];
+  if (f) {
+    const h = L.defaultState(); L.importHevy(h, L.parseCSV(fs.readFileSync(f, 'utf8')));
+    const now = L.parseHevyDate('7 Dec 2026, 10:00');
+    const b = L.findExercise(h, 'Bench Press (Barbell)').id;
+    console.log('bench', L.liftSummary(h, b, now));
+    console.log('weeks', L.weeklyCounts(h, 6, now).map((w) => w.lift).join(','));
+    console.log('muscles 28d', L.muscleSets(h, 28, now));
+    console.log('chartable', L.chartableExercises(h).map((id) => h.exercises[id].name).slice(0, 8));
+  }
+  console.log('analytics ok');
+}

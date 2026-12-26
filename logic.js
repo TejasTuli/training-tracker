@@ -348,3 +348,84 @@ export function restoreJSON(text) {
   if (o.format > VERSION) throw new Error('This backup is from a newer version of the app.');
   return o.state;
 }
+
+// ---------- analytics ----------
+export const e1rm = (w, r) => (w > 0 && r > 0 ? w * (1 + r / 30) : 0);
+const DAY = 864e5;
+const weekStart = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
+
+const MUSCLES = [
+  ['Legs', /squat|leg|lunge|deadlift|calf|hip a|split|romanian|rdl|glute/i],
+  ['Core', /crunch|plank|knee raise|leg raise|\bab|sit.?up/i],
+  ['Chest', /bench|chest|fly|pec|push.?up|dip/i],
+  ['Shoulders', /shoulder|overhead|lateral|face pull|rear delt|arnold|upright/i],
+  ['Back', /row|pulldown|pull.?up|chin|shrug|pullover/i],
+  ['Arms', /curl|skull|tricep|pushdown|extension|kickback/i],
+];
+export const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core'];
+export function muscleOf(name) { for (const [g, re] of MUSCLES) if (re.test(name)) return g; return 'Other'; }
+
+const progressable = (ex) => ex && ex.measure === 'reps' && ex.equipment !== 'bodyweight' && ex.equipment !== 'assisted';
+
+// One point per lift session: best working-set estimated 1RM, plus the top set.
+export function exerciseSeries(s, exId) {
+  const pts = [];
+  for (const x of s.sessions) {
+    if (x.type !== 'lift') continue;
+    const ws = x.sets.filter((y) => y.exId === exId && y.type === 'working' && !y.skipped && y.w > 0 && y.r > 0);
+    if (!ws.length) continue;
+    const top = ws.reduce((a, b) => (e1rm(b.w, b.r) > e1rm(a.w, a.r) ? b : a));
+    pts.push({ t: x.startedAt, e1: Math.round(e1rm(top.w, top.r) * 10) / 10, w: top.w, r: top.r, ramp: !!x.ramp });
+  }
+  return pts.sort((a, b) => a.t - b.t);
+}
+
+// Latest, 4-week change, best ever and whether the lift has stalled.
+export function liftSummary(s, exId, now = Date.now()) {
+  const pts = exerciseSeries(s, exId).filter((p) => !p.ramp);
+  if (!pts.length) return null;
+  const last = pts[pts.length - 1];
+  const best = pts.reduce((a, b) => (b.e1 >= a.e1 ? b : a));
+  const old = [...pts].reverse().find((p) => p.t <= last.t - 28 * DAY);
+  const change = old ? Math.round((last.e1 - old.e1) * 10) / 10 : null;
+  const stalled = change != null && change <= 0;
+  const isBest = last === best;
+  return { last, best, change, stalled, isBest, sessions: pts.length, daysSince: Math.floor((now - last.t) / DAY) };
+}
+
+export function weeklyCounts(s, weeks = 12, now = Date.now()) {
+  const start = weekStart(now) - (weeks - 1) * 7 * DAY;
+  const out = Array.from({ length: weeks }, (_, i) => ({ week: start + i * 7 * DAY, lift: 0, run: 0, class: 0 }));
+  for (const x of s.sessions) {
+    const i = Math.floor((weekStart(x.startedAt) - start) / (7 * DAY) + 0.01);
+    if (i >= 0 && i < weeks && out[i][x.type] != null) out[i][x.type]++;
+  }
+  return out;
+}
+
+export function muscleSets(s, days = 7, now = Date.now()) {
+  const out = Object.fromEntries([...MUSCLE_GROUPS, 'Other'].map((g) => [g, 0]));
+  for (const x of s.sessions) {
+    if (x.type !== 'lift' || x.startedAt < now - days * DAY) continue;
+    for (const y of x.sets) if (y.type === 'working' && !y.skipped) out[muscleOf(s.exercises[y.exId]?.name || '')]++;
+  }
+  return out;
+}
+
+export function consistency(s, now = Date.now()) {
+  const lifts = s.sessions.filter((x) => x.type === 'lift').sort((a, b) => b.startedAt - a.startedAt);
+  const last4 = s.sessions.filter((x) => x.startedAt >= now - 28 * DAY && x.type !== 'run').length;
+  return { daysSinceLift: lifts[0] ? Math.floor((now - lifts[0].startedAt) / DAY) : null, perWeek4: Math.round((last4 / 4) * 10) / 10 };
+}
+
+export function recentRuns(s, n = 8) {
+  return s.sessions.filter((x) => x.type === 'run' && x.run.km > 0 && x.run.sec > 0).sort((a, b) => a.startedAt - b.startedAt).slice(-n)
+    .map((x) => ({ t: x.startedAt, km: x.run.km, pace: x.run.sec / 60 / x.run.km }));
+}
+
+// Exercises worth charting: plan exercises first, then anything else with history.
+export function chartableExercises(s) {
+  const inPlan = [...new Set(s.days.flatMap((d) => d.slots.map((sl) => sl.exId)))];
+  const withHist = Object.values(s.exercises).filter((x) => progressable(x) && exerciseSeries(s, x.id).length >= 2).map((x) => x.id);
+  return [...inPlan.filter((id) => progressable(s.exercises[id]) && withHist.includes(id)), ...withHist.filter((id) => !inPlan.includes(id))];
+}
