@@ -63,11 +63,12 @@ function render() {
 
 const reasonBadge = (t, ex) => {
   if (!t || t.reason === 'new') return '<span class="badge">first time: enter your weight</span>';
-  if (t.reason === 'up') return `<span class="badge up">↑ ${ex.equipment === 'assisted' ? 'less assistance' : '+' + ex.step + ' kg'}</span>`;
+  if (t.reason === 'up') return `<span class="badge up">↑ +${ex.step} kg</span>`;
   if (t.reason === 'down') return '<span class="badge down">↓ reset after 2 misses</span>';
   if (t.reason === 'miss') return '<span class="badge">same weight: hit the range</span>';
   if (t.reason === 'beat') return `<span class="badge">beat ${t.beat}${ex.measure === 'seconds' ? 's' : ' reps'}</span>`;
   if (t.reason === 'baseline') return '<span class="badge">from your Hevy history</span>';
+  if (t.fromRamp && t.reason === 'up') return `<span class="badge up">↑ +${ex.step} kg from your last session</span>`;
   if (t.reason === 'ramp') return `<span class="badge">comeback: ${t.pct}% of ${t.base} kg</span>`;
   return '<span class="badge">same weight: more reps</span>';
 };
@@ -93,7 +94,9 @@ function viewToday() {
   const i = Math.max(0, S.days.findIndex((d) => d.id === S.nextDayId));
   const day = S.days[i];
   const recent = [...S.sessions].sort((a, b) => b.startedAt - a.startedAt).slice(0, 3);
-  return `${backupNudge()}
+  const importHint = !Object.keys(S.imported || {}).length && !S.hideImportHint
+    ? `<div class="nudge">No Hevy history imported, so targets come only from workouts logged here. <a href="#" data-act="tab" data-tab="data">Import your Hevy CSV</a> for targets based on your full history. <a href="#" data-act="hideimport">Hide</a></div>` : '';
+  return `${backupNudge()}${importHint}
   ${day ? `<section class="card">
     <div class="eyebrow">Next up · day ${i + 1} of ${S.days.length}</div>
     ${rampLine()}
@@ -519,6 +522,7 @@ const actions = {
     if (el.dataset.then === 'pick') return picked(x.id);
     closeSheet(); render();
   },
+  hideimport: () => { S.hideImportHint = true; save(); render(); },
   rampon: () => { L.startRamp(S); save(); render(); toast('Comeback ramp started'); },
   rampoff: () => { if (!confirm('End the comeback ramp and go back to full weights?')) return; S.ramp = null; save(); render(); },
   chart: (el) => { ui.chartEx = el.dataset.id; render(); document.querySelector('#chartex')?.scrollIntoView({ block: 'center' }); },
@@ -549,6 +553,7 @@ function setWeight(b, si, w) {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (!el || el.tagName === 'INPUT') return;
+  if (el.tagName === 'A') e.preventDefault();
   actions[el.dataset.act]?.(el, e);
 });
 $('#sheet').addEventListener('click', (e) => { if (e.target.id === 'sheet') closeSheet(); });

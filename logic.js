@@ -9,7 +9,8 @@ export const EQUIPMENT = {
   dumbbell: { label: 'Dumbbell', step: 2 },
   machine: { label: 'Machine', step: 5 },
   cable: { label: 'Cable', step: 5 },
-  assisted: { label: 'Assisted (less weight = harder)', step: 5 },
+  // Assisted machines: log the net load you move (bodyweight minus assistance), so higher = harder like any lift.
+  assisted: { label: 'Assisted (log bodyweight − assistance)', step: 5 },
   bodyweight: { label: 'Bodyweight', step: 0 },
 };
 
@@ -76,23 +77,33 @@ export function findExercise(s, name) {
 const working = (sess, exId) => sess.sets.filter((x) => x.exId === exId && x.type === 'working' && !x.skipped && x.r != null);
 
 // Lift sessions (finished) that include working sets of exId, newest first.
-export function history(s, exId) {
+export function history(s, exId, includeRamp = false) {
   return s.sessions
-    .filter((x) => x.type === 'lift' && !x.ramp && working(x, exId).length)
+    .filter((x) => x.type === 'lift' && (includeRamp || !x.ramp) && working(x, exId).length)
     .sort((a, b) => b.startedAt - a.startedAt);
 }
 
 const fix = (n) => Math.round(n * 100) / 100;
 
+// Judge the heaviest working weight of the session, using only the sets done at that weight.
 function judge(sess, exId, min, max) {
   const ws = working(sess, exId);
-  return { w: ws[0].w ?? 0, allTop: ws.every((x) => x.r >= max), miss: ws.some((x) => x.r < min), ws };
+  const w = Math.max(...ws.map((x) => x.w ?? 0));
+  const at = ws.filter((x) => (x.w ?? 0) === w);
+  return { w, allTop: at.every((x) => x.r >= max), miss: at.some((x) => x.r < min), ws };
 }
 
 // Returns { w, note, reason } for the next session of exId on dayId with range min-max.
 export function target(s, exId, dayId, min, max) {
   const ex = s.exercises[exId];
-  const all = history(s, exId);
+  let all = history(s, exId), fromRamp = false;
+  // No full-weight history (e.g. Hevy not imported): use comeback sessions as they were lifted.
+  if (!all.length) { all = history(s, exId, true); fromRamp = all.length > 0; }
+  const t = targetFrom(s, ex, exId, dayId, min, max, all);
+  return fromRamp ? { ...t, fromRamp } : t;
+}
+
+function targetFrom(s, ex, exId, dayId, min, max, all) {
   const sameDay = all.filter((x) => x.dayId && x.dayId === dayId);
   const pool = sameDay.length ? sameDay : all;
   if (!pool.length) return { w: null, reason: 'new' };
@@ -102,11 +113,7 @@ export function target(s, exId, dayId, min, max) {
     return { w: last.w || null, beat: best, reason: 'beat' };
   }
   const step = ex.step || 0;
-  const assisted = ex.equipment === 'assisted';
-  if (last.allTop) {
-    const w = assisted ? Math.max(0, last.w - step) : last.w + step;
-    return { w: fix(w), reason: 'up' };
-  }
+  if (last.allTop) return { w: fix(last.w + step), reason: 'up' };
   // Imported history was logged without these rep ranges, so a "miss" there isn't a real miss:
   // start from the weight he managed the most reps with (heaviest on ties).
   const imported = working(pool[0], exId)[0].tmin == null;
@@ -119,9 +126,8 @@ export function target(s, exId, dayId, min, max) {
     const prevImported = working(pool[1], exId)[0].tmin == null;
     if (!prevImported && prev.miss && prev.w === last.w) {
       // about 10% lighter, to the nearest step, and always at least one step
-      let w = step ? Math.round((last.w * (assisted ? 1.1 : 0.9)) / step) * step : last.w * 0.9;
-      if (!assisted && w >= last.w) w = last.w - step;
-      if (assisted && w <= last.w) w = last.w + step;
+      let w = step ? Math.round((last.w * 0.9) / step) * step : last.w * 0.9;
+      if (w >= last.w) w = last.w - step;
       return { w: fix(w), reason: 'down' };
     }
   }
@@ -129,7 +135,7 @@ export function target(s, exId, dayId, min, max) {
 }
 
 export function lastTimeText(s, exId) {
-  const h = history(s, exId)[0];
+  const h = history(s, exId, true)[0];
   if (!h) return '';
   const unit = s.exercises[exId].measure === 'seconds' ? 's' : '';
   return working(h, exId).map((x) => (x.w ? `${x.w}×${x.r}${unit}` : `${x.r}${unit}`)).join(', ');
@@ -149,7 +155,7 @@ export function startRamp(s, phases = DEFAULT_RAMP) { s.ramp = { startedAt: Date
 function scale(ex, w, pct) {
   if (w == null) return null;
   const step = ex.step || 0;
-  const raw = ex.equipment === 'assisted' ? w * 100 / pct : w * pct / 100;
+  const raw = w * pct / 100;
   return step ? Math.max(0, Math.round(raw / step) * step) : Math.round(raw * 10) / 10;
 }
 
@@ -158,7 +164,16 @@ export function makeBlock(s, exId, dayId, sets, min, max) {
   let t = target(s, exId, dayId, min, max);
   const ex = s.exercises[exId];
   const ph = rampPhase(s);
-  if (ph) { t = { ...t, w: scale(ex, t.w, ph.pct), base: t.w, reason: t.w == null ? t.reason : 'ramp', pct: ph.pct }; sets = Math.min(sets, ph.sets); }
+  if (ph && !t.fromRamp) {
+    t = { ...t, w: scale(ex, t.w, ph.pct), base: t.w, reason: t.w == null ? t.reason : 'ramp', pct: ph.pct };
+    // If he's already lifting more than the ramp suggests in his comeback sessions, follow what he actually did.
+    const recent = history(s, exId, true).filter((x) => x.ramp && x.startedAt >= s.ramp.startedAt);
+    if (recent.length) {
+      const tr = targetFrom(s, ex, exId, dayId, min, max, recent);
+      if (tr.w != null && (t.w == null || tr.w > t.w)) t = { ...tr, fromRamp: true };
+    }
+  }
+  if (ph) sets = Math.min(sets, ph.sets);
   const r = ex.measure === 'seconds' || ex.equipment === 'bodyweight' ? (t.beat ? Math.max(t.beat, min) : max) : max;
   return {
     exId, min, max, target: t,
@@ -365,7 +380,7 @@ const MUSCLES = [
 export const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core'];
 export function muscleOf(name) { for (const [g, re] of MUSCLES) if (re.test(name)) return g; return 'Other'; }
 
-const progressable = (ex) => ex && ex.measure === 'reps' && ex.equipment !== 'bodyweight' && ex.equipment !== 'assisted';
+const progressable = (ex) => ex && ex.measure === 'reps' && ex.equipment !== 'bodyweight';
 
 // One point per lift session: best working-set estimated 1RM, plus the top set.
 export function exerciseSeries(s, exId) {

@@ -16,10 +16,10 @@ mk(3, [[52.5, 6], [52.5, 5], [52.5, 5]]);
 assert.equal(L.target(s, bench, push.id, 6, 10).reason, 'miss');
 mk(4, [[52.5, 6], [52.5, 5], [52.5, 4]]);
 const d = L.target(s, bench, push.id, 6, 10); assert.equal(d.reason, 'down'); assert.equal(d.w, 47.5);
-// assisted goes down
+// assisted is logged as net load, so it goes up like any lift
 const pu = L.findExercise(s, 'Pull Up (Assisted)').id;
 s.sessions.push({ id: 'p', type: 'lift', dayId: null, startedAt: 9, sets: [[30,10],[30,10],[30,10]].map(([w,r]) => ({ exId: pu, type: 'working', w, r })) });
-assert.equal(L.target(s, pu, s.days[3].id, 6, 10).w, 25);
+assert.equal(L.target(s, pu, s.days[3].id, 6, 10).w, 35); // net load: higher = harder
 // session flow + rotation
 s = L.defaultState();
 s.active = L.startSession(s, s.days[0].id);
@@ -93,4 +93,30 @@ console.log('all tests passed');
     console.log('chartable', L.chartableExercises(h).map((id) => h.exercises[id].name).slice(0, 8));
   }
   console.log('analytics ok');
+}
+// real backup (Hevy not imported): ramp sessions give targets; assisted net load goes up
+{
+  const f = process.env.BACKUP || '';
+  if (fs.existsSync(f)) {
+    const st = L.restoreJSON(fs.readFileSync(f, 'utf8'));
+    const up = st.days.find((d) => d.name === 'Upper');
+    const a = L.startSession(st, up.id);
+    for (const b of a.blocks) console.log('next Upper', st.exercises[b.exId].name.padEnd(30), b.target.w, b.target.reason, b.sets.length, 'sets');
+    const pu = a.blocks.find((b) => st.exercises[b.exId].name === 'Pull Up (Assisted)');
+    assert.equal(pu.target.w, 46); // heaviest weight 41x10, 41x10 at top of 6-10 -> +5
+  }
+}
+// same backup after importing Hevy: full-weight history scaled by the ramp (now 75%)
+{
+  const f = process.env.BACKUP || '';
+  const hv = process.argv[2];
+  if (fs.existsSync(f) && hv) {
+    const st = L.restoreJSON(fs.readFileSync(f, 'utf8'));
+    L.importHevy(st, L.parseCSV(fs.readFileSync(hv, 'utf8')));
+    console.log('ramp now', L.rampPhase(st));
+    for (const name of ['Push', 'Upper']) {
+      const a = L.startSession(st, st.days.find((d) => d.name === name).id);
+      for (const b of a.blocks) console.log('w/ hevy', name, st.exercises[b.exId].name.padEnd(30), b.target.w, b.target.reason, b.target.base ?? '');
+    }
+  }
 }
