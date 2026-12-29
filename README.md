@@ -5,4 +5,4 @@ A personal training app that installs on iPhone from Safari ("Add to Home Screen
 - `logic.js`: progression rule, CSV export, Hevy import, backup format (no DOM)
 - `app.js`: UI and IndexedDB storage
 - `sw.js`: offline cache
-- Test: `node tests/logic.test.mjs [hevy_export.csv]`
+- Test: `node tests/logic.test.mjs [hevy_export.csv]` and `node tests/sw.test.mjs`

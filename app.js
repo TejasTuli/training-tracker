@@ -459,6 +459,10 @@ const actions = {
   bmove: (el) => { const i = +el.dataset.b, j = i + +el.dataset.d; const bl = S.active.blocks; if (j < 0 || j >= bl.length) return; [bl[i], bl[j]] = [bl[j], bl[i]]; save(); render(); },
   bremove: (el) => { const i = +el.dataset.b; if (S.active.blocks[i].sets.some((x) => x.done) && !confirm('Remove this exercise and its logged sets from this workout?')) return; S.active.blocks.splice(i, 1); save(); render(); },
   finish: () => {
+    if (!S.active.blocks.some((b) => b.sets.some((x) => x.done))) {
+      if (!confirm('No sets are logged, so there is nothing to save. Close this workout?')) return;
+      L.finishSession(S, S.active); ui.rest = null; save(); render(); scrollTo(0, 0); return;
+    }
     const left = S.active.blocks.flatMap((b) => b.sets).filter((x) => !x.done && !x.skipped).length;
     if (left && !confirm(`${left} set${left > 1 ? 's are' : ' is'} not logged and will be dropped. Finish anyway?`)) return;
     S.active.notes = $('#notes')?.value || S.active.notes;

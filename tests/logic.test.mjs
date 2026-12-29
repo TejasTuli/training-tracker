@@ -120,3 +120,35 @@ console.log('all tests passed');
     }
   }
 }
+// muscle groups: names from a real Hevy export that were filed under the wrong muscle
+{
+  const want = {
+    'Rear Delt Reverse Fly (Machine)': 'Shoulders', 'Reverse Fly Single Arm (Cable)': 'Shoulders', 'Front Raise (Cable)': 'Shoulders',
+    'Chest Supported Incline Row (Dumbbell)': 'Back', 'Iso-Lateral Row (Machine)': 'Back', 'Iso-Lateral Low Row': 'Back', 'Back Extension (Hyperextension)': 'Back',
+    'Hip Thrust (Dumbbell)': 'Legs', 'Hanging Leg Raise': 'Core', 'Overhead Triceps Extension (Cable)': 'Arms',
+    // and these must stay where they were
+    'Lateral Raise (Machine)': 'Shoulders', 'Upright Row (Barbell)': 'Shoulders', 'Chest Fly (Machine)': 'Chest', 'Leg Press (Machine)': 'Legs',
+    'Standing Calf Raise (Machine)': 'Legs', 'Overhead Press (Barbell)': 'Shoulders', 'Incline Bench Press (Dumbbell)': 'Chest', 'Hanging Knee Raise': 'Core',
+    'Hip Abduction (Machine)': 'Legs', 'Chest Press (Machine)': 'Chest', 'Face Pull': 'Shoulders', 'T Bar Row': 'Back',
+  };
+  const got = Object.fromEntries(Object.keys(want).map((n) => [n, L.muscleOf(n)]));
+  assert.deepEqual(got, want);
+  console.log('muscles ok');
+}
+// finishing a workout with nothing logged must not use up a comeback session or move the rotation on
+{
+  const e = L.defaultState();
+  L.startRamp(e);
+  e.active = L.startSession(e, e.days[0].id);
+  assert.equal(L.finishSession(e, e.active), null);
+  assert.equal(e.active, null);
+  assert.equal(e.sessions.length, 0);
+  assert.equal(e.nextDayId, e.days[0].id);
+  assert.equal(L.rampPhase(e).session, 1);
+  // only skipped sets counts as nothing logged too
+  e.active = L.startSession(e, e.days[0].id);
+  e.active.blocks[0].sets.forEach((x) => { x.skipped = true; });
+  assert.equal(L.finishSession(e, e.active), null);
+  assert.equal(L.rampPhase(e).session, 1);
+  console.log('empty finish ok');
+}

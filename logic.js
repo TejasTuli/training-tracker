@@ -191,8 +191,10 @@ export function startSession(s, dayId) {
 }
 
 // Flatten a finished active session into the stored form.
+// With nothing logged there is no workout to save: returns null and leaves the rotation and ramp where they were.
 export function finishSession(s, act) {
   const sets = [];
+  if (!act.blocks.some((b) => b.sets.some((x) => x.done))) { s.active = null; return null; }
   act.blocks.forEach((b, order) => {
     let n = 0, wn = 0;
     for (const x of b.sets) {
@@ -369,13 +371,17 @@ export const e1rm = (w, r) => (w > 0 && r > 0 ? w * (1 + r / 30) : 0);
 const DAY = 864e5;
 const weekStart = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
 
+// Order matters: the first match wins, so the specific names come before the broad ones.
 const MUSCLES = [
-  ['Legs', /squat|leg|lunge|deadlift|calf|hip a|split|romanian|rdl|glute/i],
-  ['Core', /crunch|plank|knee raise|leg raise|\bab|sit.?up/i],
+  ['Core', /crunch|plank|knee raise|(hanging|lying) leg raise|\babs?\b|sit.?up/i],
+  ['Arms', /tricep|bicep|skull/i],
+  ['Shoulders', /rear delt|reverse fly|front raise|lateral raise|face pull|upright/i],
+  ['Back', /\brow\b|back extension/i],
+  ['Legs', /squat|leg|lunge|deadlift|calf|hip (a|thrust)|split|romanian|rdl|glute/i],
   ['Chest', /bench|chest|fly|pec|push.?up|dip/i],
-  ['Shoulders', /shoulder|overhead|lateral|face pull|rear delt|arnold|upright/i],
-  ['Back', /row|pulldown|pull.?up|chin|shrug|pullover/i],
-  ['Arms', /curl|skull|tricep|pushdown|extension|kickback/i],
+  ['Shoulders', /shoulder|overhead|arnold/i],
+  ['Back', /pulldown|pull.?up|chin|shrug|pullover|rowing/i],
+  ['Arms', /curl|pushdown|extension|kickback/i],
 ];
 export const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core'];
 export function muscleOf(name) { for (const [g, re] of MUSCLES) if (re.test(name)) return g; return 'Other'; }
